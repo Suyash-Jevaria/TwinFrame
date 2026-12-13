@@ -1,0 +1,52 @@
+name: Windows build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build app and benchmark with LLVM-MinGW
+        shell: pwsh
+        run: |
+          $tool = 'llvm-mingw-20250613-ucrt-x86_64'
+          $zip = Join-Path $env:RUNNER_TEMP 'llvm.zip'
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20250613/$tool.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '45145C035D9246E1DE16F1873AA9AFA863D93909F4A8F363E2EB38A04031D3C3') { throw 'Unexpected toolchain hash' }
+          tar -xf $zip -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw 'Extraction failed' }
+          ./build-llvm.ps1 -Toolchain (Join-Path $env:RUNNER_TEMP $tool)
+      - name: Validate command line without a GPU
+        shell: pwsh
+        run: |
+          $p = Start-Process build/TwinFrame.exe -ArgumentList '--help' -NoNewWindow -PassThru -Wait -RedirectStandardOutput build/help.txt
+          if ($p.ExitCode -ne 0 -or !(Select-String -Quiet -Path build/help.txt -Pattern 'low-lag')) { throw 'CLI check failed' }
+      - name: Package executable and corresponding source
+        run: ./package.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TwinFrame-distribution
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/tags/V1.0' && github.repository == 'Suyash-Jevaria/TwinFrame'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: TwinFrame-distribution
+      - name: Publish TwinFrame V1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create V1.0 --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "TwinFrame V1.0" --notes "First public release by Suyash Jevaria. Download **TwinFrame-Windows-x64.zip**, extract it and open **TwinFrame.exe**. Choose Any game, match your in-game cap, start at 2x and press Ctrl+Alt+F in a borderless game. Ctrl+Alt+L toggles Low lag. Includes Steady and Adaptive pacing, an FPS panel and dual-GPU support. Prediction may cause artifacts. Licensed under GPL-3.0-only." \
+            TwinFrame-Windows-x64.zip TwinFrame-Source.zip SHA256SUMS.txt
